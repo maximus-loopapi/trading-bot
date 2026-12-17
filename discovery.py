@@ -20,7 +20,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, data=None, headers=None):
-    request = urllib.request.Request(url, data=data, headers=headers or {})
+    request = urllib.request.Request(url, data=data, headers={"User-Agent": "Paper20/1.0 (market data research)", "Accept": "application/json", **(headers or {})})
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
         return json.load(response)
 
@@ -139,13 +139,18 @@ def discover(book, samples):
     for pool_key, (observed, _) in list(samples.items()):
         if started - observed > 390:
             del samples[pool_key]
+    scanned = qualified = errors = 0
     for row in data["data"]:
         if len(known) >= 20 or time.monotonic() - started > 120:
             break
         try:
+            scanned += 1
             signal = candidate(row, tokens, known, samples, started)
             if signal:
                 known.add((signal["chain"], signal["token"]))
+                qualified += 1
                 yield signal
         except Exception as exc:
+            errors += 1
             print("Candidate screen unavailable:", type(exc).__name__, flush=True)
+    print(f"Scan finished: pools={scanned} qualified={qualified} screen_errors={errors}", flush=True)

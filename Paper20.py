@@ -163,7 +163,7 @@ def main():
                     accept(book,signal,max(signal['at'],int(time.time())))
                     save(a.ledger,book)
             except (ValueError,KeyError,TypeError,OSError) as exc:
-                print('Discovery unavailable:',type(exc).__name__,flush=True)
+                print('Discovery unavailable:',type(exc).__name__,getattr(exc,'code',''),flush=True)
         if a.signals and a.signals.exists():
             for s in sorted(json.loads(a.signals.read_text()),key=lambda s:s['at']):
                 if 0<=now-s['at']<=600:
