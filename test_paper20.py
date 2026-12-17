@@ -70,3 +70,41 @@ class PaperRun(unittest.TestCase):
         with patch.object(bot,'get',return_value=data):
             bot.tick(trade,600)
         self.assertEqual([(x[0],x[1]) for x in trade['fills']],[(180,'open'),(240,'stop')])
+
+
+class DemoDiscovery(unittest.TestCase):
+    def test_discovery_routes_and_audit(self):
+        for value, provider in [('fixture-only', 'coingecko_demo'), ('', 'geckoterminal')]:
+            records = []
+            with patch.dict(bot.os.environ, {'COINGECKO_DEMO_API_KEY': value}), patch.object(
+                    discovery, 'fetch', return_value={'data': [], 'included': []}) as fetch:
+                self.assertEqual(list(discovery.discover([], {}, records.append)), [])
+            if value:
+                fetch.assert_called_once_with(discovery.DEMO_TRENDING, headers={'x-cg-demo-api-key': value})
+                self.assertNotIn(value, str(records))
+            else:
+                fetch.assert_called_once_with(discovery.GECKO + '/trending_pools?include=base_token')
+            self.assertEqual(records[0]['provider'], provider)
+            self.assertGreaterEqual(records[0]['received_at'], records[0]['requested_at'])
+
+    def test_rate_limit_dates_and_restart(self):
+        from urllib.error import HTTPError
+        import json
+        import sys
+        with patch.object(discovery.random, 'uniform', return_value=0):
+            self.assertEqual(discovery.demo_cooldown(2, 'invalid', 0), 720)
+            self.assertEqual(discovery.demo_cooldown(1, 'Thu, 01 Jan 1970 00:20:00 GMT', 0), 1200)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'ledger.md'
+            args = ['Paper20.py', '--discover', '--init', '--ledger', str(path)]
+            err = HTTPError(discovery.DEMO_TRENDING, 429, 'limit', {'Retry-After':'900'}, None)
+            with patch.object(sys, 'argv', args), patch.dict(bot.os.environ, {
+                    'RELAY_API_KEY':'fixture', 'COINGECKO_DEMO_API_KEY':'fixture'}), patch.object(
+                    discovery, 'fetch', side_effect=err) as feed:
+                bot.main()
+                bot.main()
+                feed.assert_called_once()
+            schedule = json.loads(path.with_suffix('.demo-schedule.json').read_text())
+            self.assertGreater(schedule['next_request'], bot.time.time() + 895)
+            self.assertEqual(schedule['failures'], 1)
+            self.assertEqual(bot.read(path), [])

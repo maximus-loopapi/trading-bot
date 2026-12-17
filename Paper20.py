@@ -9,7 +9,7 @@ sources, risk checks and timestamps. --loop polls prices for supplied signals
 every minute, rereading the input each cycle. Live discovery requires RELAY_API_KEY in the environment.
 """
 import fcntl
-from discovery import address, discover
+from discovery import DEMO_INTERVAL, address, demo_cooldown, discover
 import argparse, datetime as dt, json, math, os, re, time, urllib.request
 from pathlib import Path
 from urllib.parse import urlparse
@@ -147,11 +147,14 @@ def main():
     a=p.parse_args()
     if a.discover and not os.environ.get('RELAY_API_KEY'):
         p.error('Set RELAY_API_KEY in the environment')
-    lock=a.ledger.with_suffix(a.ledger.suffix+'.lock').open('a')
-    try:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    except BlockingIOError:
-        p.error('Ledger already in use')
+    with a.ledger.with_suffix(a.ledger.suffix+'.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            p.error('Ledger already in use')
+        run_worker(a)
+
+def run_worker(a):
     if a.init and not a.ledger.exists(): save(a.ledger,[])
     def record(event):
         with a.ledger.with_suffix('.audit.jsonl').open('a', encoding='utf-8') as stream:
@@ -162,16 +165,38 @@ def main():
         if a.discover:
             record(dict(timestamp=int(time.time()), event="worker", message=message))
 
+    demo = a.discover and bool(os.environ.get('COINGECKO_DEMO_API_KEY'))
+    schedule_path = a.ledger.with_suffix('.demo-schedule.json')
+    def checkpoint(deadline, failures):
+        tmp = schedule_path.with_suffix('.tmp')
+        tmp.write_text(json.dumps(dict(next_request=deadline, failures=failures)))
+        os.replace(tmp, schedule_path)
+
+    schedule = json.loads(schedule_path.read_text()) if demo and schedule_path.exists() else {}
+    failures = schedule.get('failures',0)
+    next_request = time.monotonic() + max(0,schedule.get('next_request',0)-time.time())
     buyer_samples={}
     while True:
         book=read(a.ledger)
         now=int(time.time())
-        if a.discover and len(book)<20:
+        if a.discover and len(book)<20 and (not demo or time.monotonic() >= next_request):
+            if demo:
+                next_request = time.monotonic() + DEMO_INTERVAL
+                checkpoint(time.time() + DEMO_INTERVAL, failures)
             try:
                 for signal in discover(book,buyer_samples,record):
                     accept(book,signal,max(signal['at'],int(time.time())))
                     save(a.ledger,book)
+                if demo and failures:
+                    failures = 0
+                    checkpoint(time.time() + max(0,next_request-time.monotonic()), failures)
             except (ValueError,KeyError,TypeError,OSError) as exc:
+                if demo and getattr(exc,'code',None) == 429:
+                    failures += 1
+                    delay = demo_cooldown(failures, exc.headers.get('Retry-After') if exc.headers else None, time.time())
+                    next_request = time.monotonic() + delay
+                    checkpoint(time.time() + delay, failures)
+                    log(f"CoinGecko Demo rate limited; discovery paused for {math.ceil(delay)} seconds")
                 log(f"Discovery unavailable: {type(exc).__name__} {getattr(exc,'code','')}")
         if a.signals and a.signals.exists():
             for s in sorted(json.loads(a.signals.read_text()),key=lambda s:s['at']):
@@ -188,5 +213,8 @@ def main():
         save(a.ledger,book)
         log(f"{stamp(now)} {len(book)} signals {sum(t['closed'] for t in book)} closed")
         if not a.loop or (not a.discover and sum(t['closed'] for t in book)==20): break
-        time.sleep(max(5,60-(time.time()-now)))
+        pause = max(5,60-(time.time()-now))
+        if demo and len(book)<20:
+            pause = min(pause,max(0,next_request-time.monotonic()))
+        time.sleep(pause)
 if __name__=='__main__': main()

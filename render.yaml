@@ -13,3 +13,5 @@ services:
     envVars:
       - key: RELAY_API_KEY
         sync: false
+      - key: COINGECKO_DEMO_API_KEY
+        sync: false

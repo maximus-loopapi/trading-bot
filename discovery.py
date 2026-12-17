@@ -3,10 +3,14 @@ import json
 import math
 import os
 import re
+import random
+from email.utils import parsedate_to_datetime
 import time
 import urllib.request
 
 GECKO = "https://api.geckoterminal.com/api/v2/networks"
+DEMO_TRENDING = "https://api.coingecko.com/api/v3/onchain/networks/trending_pools?include=base_token"
+DEMO_INTERVAL = 360
 DEX = "https://api.dexscreener.com/latest/dex/pairs"
 SECURITY = "https://api.gopluslabs.io/api/v1"
 RELAY = "https://relaygpu.com/v2/openai/v1/chat/completions"
@@ -147,11 +151,31 @@ def candidate(row, tokens, known, samples, observed, audit=None):
     audit["reason"] = "Relay did not qualify token"
 
 
+def demo_cooldown(failures, retry_after, now):
+    delay = min(3600, DEMO_INTERVAL * 2 ** min(failures - 1, 4))
+    if retry_after:
+        try:
+            requested = int(retry_after)
+        except ValueError:
+            try:
+                requested = parsedate_to_datetime(retry_after).timestamp() - now
+            except (ValueError, TypeError, OverflowError):
+                requested = 0
+        delay = max(delay, requested)
+    return delay + random.uniform(0, 10)
+
+
 def discover(book, samples, record=None):
-    data = fetch(GECKO + "/trending_pools?include=base_token")
+    requested_at = time.time()
+    demo_key = os.environ.get("COINGECKO_DEMO_API_KEY")
+    if demo_key:
+        data = fetch(DEMO_TRENDING, headers={"x-cg-demo-api-key": demo_key})
+    else:
+        data = fetch(GECKO + "/trending_pools?include=base_token")
+    received_at = time.time()
+    started = time.monotonic()
     tokens = {t["id"]: t["attributes"] for t in data["included"] if t["type"] == "token"}
     known = {(t["chain"], t["token"]) for t in book}
-    started = time.monotonic()
     for pool_key, (observed, _) in list(samples.items()):
         if started - observed > 390:
             del samples[pool_key]
@@ -164,6 +188,8 @@ def discover(book, samples, record=None):
             scanned += 1
             signal = candidate(row, tokens, known, samples, started, audit)
             if signal:
+                signal["evidence"].update(provider="coingecko_demo" if demo_key else "geckoterminal",
+                                          requested_at=requested_at, received_at=received_at)
                 known.add((signal["chain"], signal["token"]))
                 qualified += 1
                 audit["result"] = "qualified"
@@ -179,5 +205,7 @@ def discover(book, samples, record=None):
         if signal:
             yield signal
     if record is not None:
-        record(dict(timestamp=int(time.time()),event="scan",pools=scanned,qualified=qualified,screen_errors=errors))
+        record(dict(timestamp=int(time.time()),event="scan",provider="coingecko_demo" if demo_key else "geckoterminal",
+                    requested_at=requested_at,received_at=received_at,pools=scanned,qualified=qualified,screen_errors=errors))
+    print("Discovery provider:", "coingecko_demo" if demo_key else "geckoterminal", flush=True)
     print(f"Scan finished: pools={scanned} qualified={qualified} screen_errors={errors}", flush=True)
