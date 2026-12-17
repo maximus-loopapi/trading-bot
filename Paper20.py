@@ -152,6 +152,10 @@ def main():
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             p.error('Ledger already in use')
+        if a.discover and a.loop:
+            from threading import Thread
+            from paper20_research import supervise
+            Thread(target=supervise, args=(a.ledger,), daemon=True, name='paper20-research').start()
         run_worker(a)
 
 def run_worker(a):
