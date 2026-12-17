@@ -153,17 +153,26 @@ def main():
     except BlockingIOError:
         p.error('Ledger already in use')
     if a.init and not a.ledger.exists(): save(a.ledger,[])
+    def record(event):
+        with a.ledger.with_suffix('.audit.jsonl').open('a', encoding='utf-8') as stream:
+            stream.write(json.dumps(event, allow_nan=False) + '\n')
+
+    def log(message):
+        print(message, flush=True)
+        if a.discover:
+            record(dict(timestamp=int(time.time()), event="worker", message=message))
+
     buyer_samples={}
     while True:
         book=read(a.ledger)
         now=int(time.time())
         if a.discover and len(book)<20:
             try:
-                for signal in discover(book,buyer_samples):
+                for signal in discover(book,buyer_samples,record):
                     accept(book,signal,max(signal['at'],int(time.time())))
                     save(a.ledger,book)
             except (ValueError,KeyError,TypeError,OSError) as exc:
-                print('Discovery unavailable:',type(exc).__name__,getattr(exc,'code',''),flush=True)
+                log(f"Discovery unavailable: {type(exc).__name__} {getattr(exc,'code','')}")
         if a.signals and a.signals.exists():
             for s in sorted(json.loads(a.signals.read_text()),key=lambda s:s['at']):
                 if 0<=now-s['at']<=600:
@@ -175,9 +184,9 @@ def main():
             a.writeoff=None
         for t in book:
             tick(t,now)
-            if t.get('warning'): print(t['symbol'],t['warning'],flush=True)
+            if t.get('warning'): log(f"{t['symbol']} {t['warning']}")
         save(a.ledger,book)
-        print(stamp(now),len(book),'signals',sum(t['closed'] for t in book),'closed',flush=True)
+        log(f"{stamp(now)} {len(book)} signals {sum(t['closed'] for t in book)} closed")
         if not a.loop or (not a.discover and sum(t['closed'] for t in book)==20): break
         time.sleep(max(5,60-(time.time()-now)))
 if __name__=='__main__': main()

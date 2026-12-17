@@ -71,17 +71,25 @@ def relay_review(facts):
     return model if result["choices"][0]["message"]["content"].strip() == "MEME" else None
 
 
-def candidate(row, tokens, known, samples, observed):
+def candidate(row, tokens, known, samples, observed, audit=None):
+    if audit is None:
+        audit = {}
+
     rel = row["relationships"]
     chain = rel["network"]["data"]["id"]
+    audit["chain"] = chain
     if chain not in NETWORKS:
+        audit["reason"] = "unsupported network"
         return
     token_info = tokens[rel["base_token"]["data"]["id"]]
     token = address(chain, token_info["address"])
+    audit["token"] = token
     if (chain, token) in known:
+        audit["reason"] = "previously accepted token"
         return
     attrs = row["attributes"]
     pool = address(chain, attrs["address"], pool=True)
+    audit["pool"] = pool
     buyers = number(attrs["transactions"]["m5"]["buyers"])
     sellers = number(attrs["transactions"]["m5"]["sellers"])
     volume = number(attrs["volume_usd"]["m5"])
@@ -91,14 +99,18 @@ def candidate(row, tokens, known, samples, observed):
     if previous is None or observed - previous[0] >= 300:
         samples[pool_key] = (observed, buyers)
     if previous is None or not 300 <= observed - previous[0] <= 390:
+        audit["reason"] = "awaiting comparable buyer sample"
         return
     if buyers <= previous[1]:
+        audit["reason"] = "no buyer growth"
         return
     # The rolling hour includes the current five minutes. Exclude them.
     baseline = (number(attrs["volume_usd"]["h1"]) - volume) / 11
     if baseline <= 0 or volume < 3 * baseline:
+        audit["reason"] = "volume acceleration below threshold"
         return
     if buyers < 10 or buyers <= sellers or volume < 5000 or liquidity < 100000:
+        audit["reason"] = "primary market thresholds"
         return
 
     dex_chain, chain_id = NETWORKS[chain]
@@ -108,16 +120,19 @@ def candidate(row, tokens, known, samples, observed):
                  and address(chain, p["pairAddress"], pool=True) == pool
                  and address(chain, p["baseToken"]["address"]) == token), None)
     if not pair:
+        audit["reason"] = "matching DEX pair unavailable"
         return
     trades = pair["txns"]["m5"]
     liquidity = min(liquidity, number(pair["liquidity"]["usd"]))
     dex_volume = number(pair["volume"]["m5"])
     if liquidity < 100000 or dex_volume < 5000 or number(trades["buys"]) <= number(trades["sells"]):
+        audit["reason"] = "secondary market thresholds"
         return
     path = f"token_security/{chain_id}" if chain_id else "solana/token_security"
     security_url = f"{SECURITY}/{path}?contract_addresses={token}"
     result = fetch(security_url)
     if result["code"] != 1 or not safe(chain, result["result"][token]):
+        audit["reason"] = "security screen"
         return
     facts = dict(name=token_info["name"][:100], symbol=token_info["symbol"][:30],
                  chain=chain, token=token, buyers=buyers, sellers=sellers,
@@ -129,9 +144,10 @@ def candidate(row, tokens, known, samples, observed):
                     at=math.ceil(time.time()), liquidity=liquidity, signals=["buyers", "volume"],
                     sources=[f"{GECKO}/{chain}/pools/{pool}", dex_url, security_url],
                     evidence=dict(facts, model=model, verdict="MEME"))
+    audit["reason"] = "Relay did not qualify token"
 
 
-def discover(book, samples):
+def discover(book, samples, record=None):
     data = fetch(GECKO + "/trending_pools?include=base_token")
     tokens = {t["id"]: t["attributes"] for t in data["included"] if t["type"] == "token"}
     known = {(t["chain"], t["token"]) for t in book}
@@ -143,14 +159,25 @@ def discover(book, samples):
     for row in data["data"]:
         if len(known) >= 20 or time.monotonic() - started > 120:
             break
+        audit = {"timestamp": int(time.time()), "pool_id": str(row.get("id", ""))[:160]}
         try:
             scanned += 1
-            signal = candidate(row, tokens, known, samples, started)
+            signal = candidate(row, tokens, known, samples, started, audit)
             if signal:
                 known.add((signal["chain"], signal["token"]))
                 qualified += 1
-                yield signal
+                audit["result"] = "qualified"
+            else:
+                audit["result"] = "rejected"
         except Exception as exc:
+            signal = None
+            audit.update(result="unavailable", reason=type(exc).__name__, status=getattr(exc,"code",None))
             errors += 1
             print("Candidate screen unavailable:", type(exc).__name__, flush=True)
+        if record is not None:
+            record(audit)
+        if signal:
+            yield signal
+    if record is not None:
+        record(dict(timestamp=int(time.time()),event="scan",pools=scanned,qualified=qualified,screen_errors=errors))
     print(f"Scan finished: pools={scanned} qualified={qualified} screen_errors={errors}", flush=True)
