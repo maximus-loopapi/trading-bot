@@ -71,7 +71,7 @@ def relay_review(facts):
     return model if result["choices"][0]["message"]["content"].strip() == "MEME" else None
 
 
-def candidate(row, tokens, known):
+def candidate(row, tokens, known, samples, observed):
     rel = row["relationships"]
     chain = rel["network"]["data"]["id"]
     if chain not in NETWORKS:
@@ -86,6 +86,18 @@ def candidate(row, tokens, known):
     sellers = number(attrs["transactions"]["m5"]["sellers"])
     volume = number(attrs["volume_usd"]["m5"])
     liquidity = number(attrs["reserve_in_usd"])
+    pool_key = (chain, pool)
+    previous = samples.get(pool_key)
+    if previous is None or observed - previous[0] >= 300:
+        samples[pool_key] = (observed, buyers)
+    if previous is None or not 300 <= observed - previous[0] <= 390:
+        return
+    if buyers <= previous[1]:
+        return
+    # The rolling hour includes the current five minutes. Exclude them.
+    baseline = (number(attrs["volume_usd"]["h1"]) - volume) / 11
+    if baseline <= 0 or volume < 3 * baseline:
+        return
     if buyers < 10 or buyers <= sellers or volume < 5000 or liquidity < 100000:
         return
 
@@ -109,6 +121,7 @@ def candidate(row, tokens, known):
         return
     facts = dict(name=token_info["name"][:100], symbol=token_info["symbol"][:30],
                  chain=chain, token=token, buyers=buyers, sellers=sellers,
+                 previous_buyers=previous[1], baseline_5m_usd=baseline,
                  volume_usd=volume, dex_volume_usd=dex_volume, liquidity_usd=liquidity)
     model = relay_review(facts)
     if model:
@@ -118,16 +131,19 @@ def candidate(row, tokens, known):
                     evidence=dict(facts, model=model, verdict="MEME"))
 
 
-def discover(book):
+def discover(book, samples):
     data = fetch(GECKO + "/trending_pools?include=base_token")
     tokens = {t["id"]: t["attributes"] for t in data["included"] if t["type"] == "token"}
     known = {(t["chain"], t["token"]) for t in book}
     started = time.monotonic()
+    for pool_key, (observed, _) in list(samples.items()):
+        if started - observed > 390:
+            del samples[pool_key]
     for row in data["data"]:
         if len(known) >= 20 or time.monotonic() - started > 120:
             break
         try:
-            signal = candidate(row, tokens, known)
+            signal = candidate(row, tokens, known, samples, started)
             if signal:
                 known.add((signal["chain"], signal["token"]))
                 yield signal

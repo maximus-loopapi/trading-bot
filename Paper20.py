@@ -153,12 +153,13 @@ def main():
     except BlockingIOError:
         p.error('Ledger already in use')
     if a.init and not a.ledger.exists(): save(a.ledger,[])
+    buyer_samples={}
     while True:
         book=read(a.ledger)
         now=int(time.time())
         if a.discover and len(book)<20:
             try:
-                for signal in discover(book):
+                for signal in discover(book,buyer_samples):
                     accept(book,signal,max(signal['at'],int(time.time())))
                     save(a.ledger,book)
             except (ValueError,KeyError,TypeError,OSError) as exc:

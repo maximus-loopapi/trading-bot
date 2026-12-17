@@ -39,7 +39,7 @@ class PaperRun(unittest.TestCase):
         token='0x'+'a'*40
         pool='0x'+'b'*40
         attrs=dict(address=pool,transactions={'m5':{'buyers':20,'sellers':5}},
-                   volume_usd={'m5':6000},reserve_in_usd=150000)
+                   volume_usd={'m5':6000,'h1':20000},reserve_in_usd=150000)
         row=dict(attributes=attrs,relationships={'network':{'data':{'id':'base'}},
                  'base_token':{'data':{'id':'base_'+token}}})
         tokens={'base_'+token:dict(address=token,name='Sample',symbol='TEST')}
@@ -50,9 +50,14 @@ class PaperRun(unittest.TestCase):
         report['is_open_source']='1'
         security={'code':1,'result':{token:report}}
         with patch.object(discovery,'fetch',side_effect=[dex,security]*2), patch.object(discovery,'relay_review',return_value='test') as review:
-            self.assertEqual(discovery.candidate(row,tokens,set())['pool'],pool)
+            self.assertIsNone(discovery.candidate(row,tokens,set(),{},300))
+            self.assertIsNone(discovery.candidate(row,tokens,set(),{("base",pool):(0,20)},300))
+            attrs['volume_usd']['h1']=90000
+            self.assertIsNone(discovery.candidate(row,tokens,set(),{("base",pool):(0,12)},300))
+            attrs['volume_usd']['h1']=20000
+            self.assertEqual(discovery.candidate(row,tokens,set(),{("base",pool):(0,12)},300)['pool'],pool)
             report['is_honeypot']='1'
-            self.assertIsNone(discovery.candidate(row,tokens,set()))
+            self.assertIsNone(discovery.candidate(row,tokens,set(),{("base",pool):(0,12)},300))
             review.assert_called_once()
 
     def test_price_outage_then_recovery(self):
