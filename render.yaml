@@ -1,0 +1,15 @@
+services:
+  - type: worker
+    name: paper20
+    runtime: python
+    plan: starter
+    numInstances: 1
+    buildCommand: python -m py_compile Paper20.py discovery.py
+    startCommand: python -u Paper20.py --discover --loop --init --ledger /var/data/Meme-Paper-20.md
+    disk:
+      name: paper20-ledger
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: RELAY_API_KEY
+        sync: false
